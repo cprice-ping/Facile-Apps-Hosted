@@ -1,5 +1,11 @@
 const express = require('express');
+const path = require('path');
 const router = express.Router();
+
+// CIMD - Client ID Metadata Document (served from ConfigMap mount at public/cimd.json)
+router.get('/cimd.json', (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'public', 'cimd.json'));
+});
 
 // Render Pug templates for various demos
 router.get('/consent-mgmt', (req, res) => {

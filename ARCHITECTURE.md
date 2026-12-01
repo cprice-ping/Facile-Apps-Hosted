@@ -43,8 +43,7 @@ Kubernetes cluster
       PingAccess terminates auth for the managed-SPA demos and proxies
       /spa/user, /weather, /pd-api/**, /facile-apis/** to PingDirectory,
       OpenWeather, and the Consent API. Those paths are NOT Express routes.
-      Kubernetes manifests (Deployment/Service/Ingress, secrets, the cimd.json
-      ConfigMap) live outside this repo.
+      Kubernetes manifests for this app live in deploy/ (§9).
 ```
 
 The `{releaseName}` convention: demo URLs embed a Ping devops release name
@@ -89,6 +88,7 @@ public/                    Static assets, one folder per demo app (see §6)
                            profiling scripts, Opswat CASB helper
   cimd.json                NOT in the repo — mounted at runtime from a ConfigMap (§7)
 Dockerfile                 node:lts-alpine, OS-patched, npm stripped from runtime image
+deploy/                    Kubernetes manifests (kustomize base) — see §9
 .env.example               Template for the required environment variables
 ```
 
@@ -170,13 +170,15 @@ not bundled. `package.json` dependencies are backend-only.
 
 - **Environment variables** — see `.env.example`. Validated at boot by
   `config/index.js`; a missing var prevents startup with a Joi error listing all
-  problems. In the cluster they come from Kubernetes secrets/env in the Deployment
-  (manifests live outside this repo); locally a `.env` file.
+  problems. In the cluster they come from `deploy/configmap.yaml` +
+  `secret/facile-apps-secrets` (template: `deploy/secrets.example.yaml`); locally a
+  `.env` file.
 - **`public/cimd.json`** — Client-ID Metadata Document for OAuth CIMD clients. The
-  route `GET /cimd.json` serves it from disk, but the file is **not in the repo**: it is
-  expected to be mounted into `public/` at runtime (ConfigMap volume in the pod) so
-  environment-specific client metadata can change without a rebuild. If it is absent,
-  that one route 404s via `sendFile` — everything else is unaffected.
+  route `GET /cimd.json` serves it from disk, but the file is **not in the repo** and is
+  not currently mounted in the live pod (the route 404s in production today). To enable
+  it, mount a ConfigMap or Secret as a volume at `/usr/src/app/public/cimd.json` in
+  `deploy/deployment.yaml`. If absent, only that one route 404s — everything else is
+  unaffected.
 - **Hard-coded identifiers to know about**: the PingOne `riskPolicySet.id` in
   `services/pingOne.js:29`, and PingOne Risk `envId` values inside
   `public/signalsSDK/profile.js` and `public/shared/scripts/pingone-risk-profiling-signals-sdk.js`.
@@ -203,10 +205,32 @@ not bundled. `package.json` dependencies are backend-only.
 
 ## 9. Deployment
 
-The app runs as a **container in a Kubernetes cluster**. The pipeline and cluster
-manifests (Deployment, Service, Ingress, secrets, the `cimd.json` ConfigMap) are
-**managed outside this repo** — push to `main` does *not* auto-deploy anything from
-here; a rollout picks up whatever image the cluster references.
+The app runs as a **container in a Kubernetes cluster** (namespace `facile-main`),
+exposed at `https://apps.facile.pingidentity.cloud`. Manifests are in `deploy/` as a
+kustomize base:
+
+| File                  | Purpose |
+|-----------------------|---------|
+| `deploy/namespace.yaml` | `facile-main` namespace (exists already; for fresh clusters) |
+| `deploy/deployment.yaml` | Deployment `facile-apps` — 1 replica, probes on `/spa`, resource requests/limits |
+| `deploy/service.yaml`   | Service `facile-apps-service` — port 80 → container 3000 (the Ingress targets 80; keep stable) |
+| `deploy/ingress.yaml`   | Ingress `facile-apps-ingress` — host above, class `nginx-public`, cert-manager `letsencrypt-ping-cloud`, TLS secret `facile-apps-tls` |
+| `deploy/configmap.yaml` | `facile-apps-config` — non-secret env (`PORT`, `CORS_ORIGIN`) |
+| `deploy/secrets.example.yaml` | Template for `facile-apps-secrets` — copy to `deploy/secrets.yaml` (gitignored), fill in, apply manually |
+
+**Deploy flow**: build the image from the `Dockerfile`, push it to the registry
+(currently Docker Hub `pricecs/facile-apps`), bump the tag in
+`deploy/deployment.yaml`, then `kubectl apply -k deploy/`. Nothing auto-deploys from a
+push to `main`. Validate first with `kubectl apply --dry-run=client -k deploy/`.
+
+**Config migration warning**: the cluster's shared `facile-config` ConfigMap (also
+consumed by `facile-decoder` and `facile-deployer`) carries **camelCase** keys for the
+old image (`skCompanyId`, `pfAdapterUser`, …). This codebase reads **UPPER_SNAKE_CASE**
+and refuses to boot without all of them. Before rolling the new image, create
+`facile-apps-secrets` with the mapped values (mapping table in
+`deploy/secrets.example.yaml`) — otherwise the pod CrashLoopBackOffs on config
+validation. Bonus: three of those "ConfigMap" values are credentials living as plain
+ConfigMap data; moving them into the Secret is a security fix.
 
 **Docker image** (`Dockerfile`): `node:lts-alpine`, `apk upgrade`s OS packages (Docker
 Scout hardening), `npm ci --omit=dev`, deletes npm from the runtime image, copies
@@ -237,7 +261,8 @@ environments.
 - **New page** → template in `views/<app>/`, route in `routes/templates.js`, client JS
   + CSS in `public/<app>/`.
 - **New API endpoint** → route in `routes/api.js` (thin), outbound logic + secrets in a
-  `services/*` module, any new env vars in `config/index.js` **and** `.env.example`.
+  `services/*` module, any new env vars in `config/index.js`, `.env.example`, and
+  `deploy/configmap.yaml` (or `deploy/secrets.example.yaml` if it's a credential).
 - **New external integration** → follow `services/pingOne.js`: build URL from config,
   `got` call, return parsed JSON, let errors propagate.
 - **Dependency changes** → keep CommonJS compatibility (got v11 is the last CJS major;

@@ -1,0 +1,66 @@
+# Deployment for the Facile apps server (this repo's Dockerfile).
+#
+# Configuration model: the container reads UPPER_SNAKE_CASE environment
+# variables (see ../config/index.js). Values come from two sources:
+#   - secret/facile-apps-secrets  (credentials)
+#   - configmap/facile-apps-config (non-secret settings)
+# Do NOT reuse the shared facile-config ConfigMap: it carries legacy
+# camelCase keys for the old image and other workloads, and none of the
+# required UPPER_SNAKE vars. Deploying this image with it = CrashLoopBackOff.
+#
+# Image: build with ../Dockerfile, push, then bump .spec.template.spec
+# .containers[0].image. The cluster currently pins pricecs/facile-apps:<tag>.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: facile-apps
+  namespace: facile-main
+  labels:
+    app: facile-apps
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: facile-apps
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: facile-apps
+    spec:
+      containers:
+        - name: facile-apps
+          # Keep in sync with the tag pushed to the registry.
+          image: pricecs/facile-apps:0.0.3
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+              name: http
+          envFrom:
+            - configMapRef:
+                name: facile-apps-config
+            - secretRef:
+                name: facile-apps-secrets
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /spa
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /spa
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20

@@ -1,0 +1,7 @@
+# Namespace for the Facile demo apps.
+# Already exists in the target cluster; kept here so a fresh cluster can be
+# brought up from this directory alone.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: facile-main

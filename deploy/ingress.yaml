@@ -1,0 +1,29 @@
+# Ingress for apps.facile.pingidentity.cloud.
+# Matches the live object (ingress class nginx-public, cert-manager
+# letsencrypt-ping-cloud, TLS secret facile-apps-tls) so a fresh cluster
+# reproduces the current routing. cert-manager provisions the TLS secret.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: facile-apps-ingress
+  namespace: facile-main
+  annotations:
+    kubernetes.io/ingress.class: nginx-public
+    nginx.ingress.kubernetes.io/backend-protocol: HTTP
+    cert-manager.io/cluster-issuer: letsencrypt-ping-cloud
+spec:
+  rules:
+    - host: apps.facile.pingidentity.cloud
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: facile-apps-service
+                port:
+                  number: 80
+  tls:
+    - hosts:
+        - apps.facile.pingidentity.cloud
+      secretName: facile-apps-tls

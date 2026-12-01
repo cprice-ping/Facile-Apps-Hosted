@@ -1,0 +1,19 @@
+# Non-secret configuration for facile-apps.
+# The container also gets secrets from secret/facile-apps-secrets (see
+# secrets.example.yaml); the two sets are merged into the process env.
+#
+# NOTE: this is a NEW, app-specific ConfigMap. The shared facile-config
+# ConfigMap in this namespace is legacy (camelCase keys consumed by the old
+# image and by facile-decoder/facile-deployer) and must not be referenced here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: facile-apps-config
+  namespace: facile-main
+  labels:
+    app: facile-apps
+data:
+  PORT: "3000"
+  # '*' is the demo default; set to https://apps.facile.pingidentity.cloud
+  # (or the consuming origin) for anything real.
+  CORS_ORIGIN: "*"

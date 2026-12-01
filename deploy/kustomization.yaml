@@ -1,0 +1,15 @@
+# Kustomize base for the facile-apps stack.
+# Apply:  kubectl apply -k deploy/
+# The namespace.yaml is included for fresh-cluster installs; applying it to
+# the existing cluster is a no-op.
+#
+# Not included here:
+#   - secrets.yaml (real values; create manually from secrets.example.yaml)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml

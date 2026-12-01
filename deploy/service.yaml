@@ -1,0 +1,17 @@
+# Service fronting the facile-apps pods. The existing Ingress
+# (facile-apps-ingress) targets port 80 of this Service; keep that stable.
+apiVersion: v1
+kind: Service
+metadata:
+  name: facile-apps-service
+  namespace: facile-main
+  labels:
+    app: facile-apps
+spec:
+  type: ClusterIP
+  selector:
+    app: facile-apps
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

@@ -18,7 +18,8 @@ Read `ARCHITECTURE.md` before making non-trivial changes.
   syntax, TypeScript, JSX, or a build step. `got` is pinned to v11 because v12+ is
   ESM-only — do not upgrade it without converting the whole app to ESM.
 - **Config flows through `config/index.js`.** Read environment variables only there.
-  To add a variable: add it to the Joi schema, the export object, and `.env.example`.
+  To add a variable: add it to the Joi schema, the export object, `.env.example`,
+  and `deploy/configmap.yaml` (or `deploy/secrets.example.yaml` for a credential).
   The app refuses to boot on missing required vars — that is intentional; don't loosen
   it with defaults for secrets.
 - **Routes are thin, services do the work.** A route parses the request, calls exactly
@@ -56,6 +57,12 @@ curl -s -X POST http://localhost:3000/getRiskDecision -d '{}'   # expect 500 JSO
 - For template changes, render check: `curl -s http://localhost:3000/<route>` should
   return the demo page you touched.
 - All verification is local/manual; the repo has no automated CI checks. Deployment is
-  a deliberate act: build and push the container image, then roll it out to the
-  Kubernetes cluster (manifests live outside this repo). Nothing auto-deploys from a
-  push to `main`.
+  a deliberate act: build and push the container image, bump the tag in
+  `deploy/deployment.yaml`, then `kubectl apply -k deploy/`. Nothing auto-deploys from
+  a push to `main`.
+- Kubernetes manifests live in `deploy/` (kustomize base). Env vars come from
+  `deploy/configmap.yaml` + `secret/facile-apps-secrets` (template:
+  `deploy/secrets.example.yaml`). Never reference the shared `facile-config`
+  ConfigMap — it has legacy camelCase keys the new code can't boot with. Real secret
+  values go in `deploy/secrets.yaml`, which is gitignored — never commit them, and
+  never copy credential values into any other file.

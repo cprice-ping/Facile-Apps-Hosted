@@ -1,0 +1,237 @@
+# Architecture — Facile-Apps-Hosted
+
+> Orientation guide for the engineering team supporting and extending this service.
+> Last reviewed: 2026-12 (branch `fix/docker-scout-vulnerabilities`, commit `3dd928b`).
+
+## 1. What this is
+
+A single **Node.js / Express 5 application** that hosts a collection of small demo and
+reference apps used with **Ping Identity** products (PingFederate, PingOne, PingAccess,
+PingAuthorize, PingOne Risk, DaVinci/Singular Key). It was originally a Glitch project,
+was migrated to **Azure App Service**, and is now also **Dockerized**.
+
+Two kinds of content live side by side:
+
+1. **A backend API** (thin Express routes + service modules) that brokers server-side
+   calls to Ping and third-party services so secrets never reach the browser.
+2. **A set of static/server-rendered demo frontends** (Pug templates + vanilla JS under
+   `public/`) that exercise those integrations in a browser.
+
+There is no database, no session store, and no persistent state. The app is stateless;
+everything it needs comes from environment variables at boot and from the Ping
+infrastructure it calls.
+
+## 2. Runtime topology
+
+```
+Browser
+  │
+  ▼
+Azure App Service ("facile-apps-hosted", Production slot)   ── or ──  Docker container
+  │   Express 5 app (this repo), port from PORT env (default 3000)
+  │
+  ├── static: /public/** served directly by express.static
+  ├── pug:    /views/** rendered by routes/templates.js
+  │
+  ├── outbound HTTPS ──► devapi.singularkey.com        (SDK token for DaVinci/Singular Key widgets)
+  ├── outbound HTTPS ──► auth.pingone.com              (PingOne worker token; /flows proxy)
+  ├── outbound HTTPS ──► api.pingone.com               (PingOne Risk evaluations)
+  ├── outbound HTTPS ──► {release}.ping-devops.com      (PingFederate agentless pickup/dropoff)
+  │
+  └── (in front of the app, not in this repo)
+      PingAccess terminates auth for the managed-SPA demos and proxies
+      /spa/user, /weather, /pd-api/**, /facile-apis/** to PingDirectory,
+      OpenWeather, and the Consent API. Those paths are NOT Express routes.
+```
+
+The `{releaseName}` convention: demo URLs embed a Ping devops release name
+(e.g. `/myrelease/widget`), and the app constructs `https://{releaseName}.ping-devops.com`
+from it to target a specific PingFederate environment.
+
+## 3. Tech stack & constraints
+
+| Concern    | Choice                                          | Notes |
+|------------|--------------------------------------------------|-------|
+| Runtime    | Node.js **≥ 20** (`.nvmrc` = 20, CI = 20.x, Docker = `node:lts-alpine`) | `engines` enforces ≥ 20 |
+| Framework  | Express **5**                                    | Async errors reject to the global handler |
+| HTTP client| `got@11` (CommonJS line)                          | Do not introduce axios/node-fetch; keep got |
+| Views      | Pug                                              | Server-rendered pages under `/views` |
+| Config     | `dotenv` + `joi` validation at boot              | App **refuses to start** if required vars missing |
+| Security   | `helmet` headers, `cors` with configured origin  | `CORS_ORIGIN` defaults to `*` |
+| Logging    | `morgan('combined')` to stdout                   | No log aggregation config in repo |
+| Tests/Lint | **None**                                         | CI runs `npm run build/test --if-present`, which no-op |
+
+No build step, no bundler, no TypeScript. Everything is CommonJS (`require`).
+
+## 4. Source tree map
+
+```
+server.js                  Express app assembly: middleware, routers, error handler, listen
+config/index.js            Joi-validated environment config (single source of truth)
+routes/
+  templates.js             Page routes (Pug) + /cimd.json
+  api.js                   JSON API: getSkToken, pingauth flows proxy, getRiskDecision
+  pfAdapter.js             PingFederate agentless adapter endpoints (pickup/dropoff)
+services/
+  sk.js                    Singular Key SDK token client
+  pingOne.js               PingOne worker-token + Risk evaluation client
+  pfAdapter.js             PF agentless pickup/dropoff client (Basic auth)
+views/
+  widget/                  PF AuthN widget demos: index, redirectless, redirectless2 (+includes)
+  consent-mgmt/            Consent Management SPA shell
+  spa/                     PingAccess-managed SPA shell
+  utile/                   PingDirectory data-management SPA shell
+public/                    Static assets, one folder per demo app (see §6)
+  shared/scripts/          Vendored SDKs: pf.authn-widget, fingerprint2, PingOne Risk
+                           profiling scripts, Opswat CASB helper
+  cimd.json                NOT in the repo — mounted at runtime from a ConfigMap (§7)
+Dockerfile                 node:lts-alpine, OS-patched, npm stripped from runtime image
+.github/workflows/         Azure Web App CI/CD (zip deploy on push to main)
+.env.example               Template for the required environment variables
+```
+
+## 5. Backend module map
+
+### `server.js`
+Middleware order matters: `helmet` → `morgan` → `cors(config.corsOrigin)` →
+`express.static('public')` → Pug view engine → `express.json()` +
+`bodyParser.urlencoded` → routers (`templates`, `api`, `pfAdapter`) → global error
+handler → `app.listen(config.port)`.
+
+The global error handler returns `err.status || 500` as JSON. Express 5 forwards
+rejected promises from async route handlers here, so services just `throw` and routes
+call `next(err)`.
+
+### `config/index.js`
+Loads `.env`, validates with a Joi schema, exports a frozen plain object. All
+configuration is read **only** here — routes/services import `../config`, never
+`process.env` directly. Required vars (app exits at boot without them):
+`SK_COMPANY_ID`, `SK_API_KEY`, `RISK_ENV_ID`, `RISK_CLIENT_ID`,
+`RISK_CLIENT_SECRET`, `PF_ADAPTER_USER`, `PF_ADAPTER_PWD`.
+Optional: `PORT` (3000), `CORS_ORIGIN` (`*`).
+
+### Routes → services
+
+| Route (method, path)                        | Handler calls                    | Backing service |
+|---------------------------------------------|----------------------------------|-----------------|
+| GET `/cimd.json`                            | sends `public/cimd.json`         | ConfigMap file (§7) |
+| GET `/consent-mgmt`, `/utile`, `/spa`       | renders Pug                      | — |
+| GET `/:releaseName/widget`                  | renders widget index             | PingFederate at `{release}.ping-devops.com` (browser-side) |
+| GET `/:releaseName/redirectless`            | renders redirectless variant     | same |
+| GET `/:releaseName/redirectless2`           | renders redirectless variant 2   | same |
+| POST `/pingidtest`                          | 302 to static `/pingidtest`      | — |
+| GET `/getSkToken`                           | `services/sk.getSdkToken()`      | `devapi.singularkey.com` (X-SK-API-KEY header) |
+| ALL `/pingauth/flows/:flowId`               | proxies to `auth.pingone.com/flows/{flowId}` | CORS workaround for PingOne DaVinci flows |
+| POST `/getRiskDecision`                     | `services/pingOne.evaluateRisk()`| PingOne worker token then `POST /v1/environments/{env}/riskEvaluations` |
+| POST `/getDeviceId/:releaseName`            | `services/pfAdapter.agentlessPickup()` then renders `zerotrust/opswat.pug` | PF `/ext/ref/pickup?REF=...` (Basic auth) ⚠️ template missing (§8) |
+| POST `/dropoff/:releaseName`                | `services/pfAdapter.agentlessDropoff()` | PF `/ext/ref/dropoff` (Basic auth), returns `{dropoffRef}` |
+
+Pattern to preserve: **routes are thin** (parse request → call one service → `res` or
+`next(err)`); **services own the outbound HTTP** and the secrets from `config`.
+
+### Request flow examples
+
+**PingOne Risk decision** (`/getRiskDecision`, used by `/signalsSDK/`):
+browser Signals SDK collects a device payload → POST header `sdkpayload` →
+server fetches an OAuth2 worker token (`client_credentials`, Basic auth) from
+`auth.pingone.com/{riskEnvId}/as/token` → POSTs the evaluation to
+`api.pingone.com` with a hard-coded `riskPolicySet.id` → returns the raw risk
+result JSON to the browser.
+
+**PF agentless integration** (`/getDeviceId/:releaseName`, `/dropoff/:releaseName`):
+PingFederate hands off via a REF → this app picks up the payload
+(`/ext/ref/pickup`, Basic auth, `ping-instanceId: FacileReferenceID` header),
+does browser-side device work (Opswat CASB), then drops results back
+(`/ext/ref/dropoff`) and returns the new REF to PF. Server-side secrets:
+`PF_ADAPTER_USER` / `PF_ADAPTER_PWD`.
+
+## 6. Frontend inventory (`public/` + `views/`)
+
+| Path                  | App                        | What it demos / needs |
+|-----------------------|----------------------------|------------------------|
+| `/views/spa` + `/public/spa` | PingAccess-managed SPA | Calls `/spa/user`, `/weather`, `/pa/oidc/logout` — **resolved by PingAccess**, not Express. `public/spa/pingaccess.md` documents the PA config. |
+| `/views/consent-mgmt` + `/public/consent-mgmt/client.js` | Consent Management SPA | Calls `/facile-apis/consent/**` — PingAccess-injected Consent API. |
+| `/views/utile` + `/public/utile/utile.js` | Utile (PingDirectory browser) | Calls `/pd-api/directory/v1/**` — proxied by PingAccess to PingDirectory. |
+| `/views/widget/*` | PF AuthN widget demos | Browser loads `@ping-identity/pf-authn-js-widget@1.5.0` from jsDelivr; talks directly to `{release}.ping-devops.com`. `redirectless` uses `response_mode=pi.flow`. |
+| `/public/signalsSDK/` | PingOne Risk demo | Loads Signals SDK from `assets.pingone.com`; POSTs `/getRiskDecision` (this app's API). |
+| `/public/consent-enforce/` | Consent Enforcement SPA | PF widget logon + PingAuthorize enforcement of consent records. |
+| `/public/skWidget/` | DaVinci/Singular Key widget fragment | HTML partial for SK components. |
+| `/public/wellmed/` | Static image page (eCW demo) | None. |
+| `/public/pingidtest/` | Word-exported PingID doc | None. |
+| `/public/shared/scripts/` | Vendored device-profiling SDKs | Loaded by the demos above (fingerprint2, PingOne Risk profiling, Opswat CASB, full pf.authn-widget with sourcemap). |
+| `/public/widget/` | Widget demo assets | fingerprint2, risk-profiling script, `redirectless.js`, shared CSS. |
+
+Frontend dependencies (Bootstrap, jQuery, jwt-decode, the Ping SDKs) are **CDN-loaded**,
+not bundled. `package.json` dependencies are backend-only.
+
+## 7. Configuration & runtime-injected files
+
+- **Environment variables** — see `.env.example`. Validated at boot by
+  `config/index.js`; a missing var prevents startup with a Joi error listing all
+  problems. In Azure these are App Service application settings; locally a `.env` file.
+- **`public/cimd.json`** — Client-ID Metadata Document for OAuth CIMD clients. The
+  route `GET /cimd.json` serves it from disk, but the file is **not in the repo**: it is
+  expected to be mounted into `public/` at runtime (ConfigMap / App Service mount) so
+  environment-specific client metadata can change without a rebuild. If it is absent,
+  that one route 404s via `sendFile` — everything else is unaffected.
+- **Hard-coded identifiers to know about**: the PingOne `riskPolicySet.id` in
+  `services/pingOne.js:29`, and PingOne Risk `envId` values inside
+  `public/signalsSDK/profile.js` and `public/shared/scripts/pingone-risk-profiling-signals-sdk.js`.
+
+## 8. Known issues & technical debt (as of this writing)
+
+1. **Missing template — `POST /getDeviceId/:releaseName` 500s.**
+   `routes/pfAdapter.js:14` renders `zerotrust/opswat.pug`, but `views/zerotrust/`
+   does not exist and never has (checked full git history). The "ZeroTrust" demo
+   (README item 6) cannot work until that template is recreated or the render call is
+   removed. Everything else in the route (pickup call) does execute first.
+2. **The flows proxy forwards raw headers.** `routes/api.js` passes `req.headers`
+   wholesale to `auth.pingone.com` (including `host`, `content-length`, `cookie`). It
+   works for its demo purpose but is not a hardened proxy.
+3. **No tests, no linting, no type checking.** The only verification is booting the app.
+   CI's "build and test" steps are no-ops by design (`--if-present`).
+4. **CORS defaults to `*`.** Acceptable for demos; tighten `CORS_ORIGIN` for anything real.
+5. **Legacy Glitch artifacts**: `.glitch-assets`, glitch repository URL in
+   `package.json`, CDN-hosted assets from `cdn.glitch.com` in templates.
+6. **`pingidtest` content is a Word HTML export** — served as-is, no maintenance expected.
+7. **Secrets in browser-served scripts**: env IDs (not secrets) are hard-coded in
+   `public/signalsSDK/profile.js` and the shared risk-profiling scripts; actual API keys
+   and client secrets are server-side only. Keep it that way.
+
+## 9. Deployment
+
+**GitHub Actions** (`.github/workflows/main_facile-apps-hosted.yml`):
+push to `main` → Node 20 setup → `npm install` (no build/test) → zip →
+OIDC login to Azure → `azure/webapps-deploy` to the `facile-apps-hosted` app,
+`Production` slot. Azure secrets/credentials live in the repo's GitHub Actions secrets.
+**Every merge to `main` deploys straight to Production** — treat `main` accordingly.
+
+**Docker**: `Dockerfile` builds `node:lts-alpine`, `apk upgrade`s OS packages (Docker
+Scout hardening), `npm ci --omit=dev`, deletes npm from the runtime image, copies
+source, runs `node server.js`. Rebuild the image to update dependencies; never
+`npm install` into a running container.
+
+## 10. Running locally
+
+```bash
+cp .env.example .env          # fill in real values — app exits without them
+npm install
+npm start                     # node server.js, port 3000 by default
+```
+
+Smoke checks without Ping infrastructure:
+`GET /` returns 404 (no root page exists — go straight to `/spa` or another demo route),
+`GET /spa` (renders), `GET /getSkToken` (fails gracefully with a 500 if the upstream
+rejects — proving config wiring). Full demo behavior requires the corresponding Ping
+environments.
+
+## 11. Where to make changes
+
+- **New page** → template in `views/<app>/`, route in `routes/templates.js`, client JS
+  + CSS in `public/<app>/`.
+- **New API endpoint** → route in `routes/api.js` (thin), outbound logic + secrets in a
+  `services/*` module, any new env vars in `config/index.js` **and** `.env.example`.
+- **New external integration** → follow `services/pingOne.js`: build URL from config,
+  `got` call, return parsed JSON, let errors propagate.
+- **Dependency changes** → keep CommonJS compatibility (got v11 is the last CJS major;
+  got v12+ is ESM-only).

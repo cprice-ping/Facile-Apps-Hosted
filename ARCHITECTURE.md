@@ -8,7 +8,7 @@
 A single **Node.js / Express 5 application** that hosts a collection of small demo and
 reference apps used with **Ping Identity** products (PingFederate, PingOne, PingAccess,
 PingAuthorize, PingOne Risk, DaVinci/Singular Key). It was originally a Glitch project,
-was migrated to **Azure App Service**, and is now also **Dockerized**.
+ran briefly on Azure App Service, and now runs as a **Docker container in Kubernetes**.
 
 Two kinds of content live side by side:
 
@@ -27,8 +27,9 @@ infrastructure it calls.
 Browser
   │
   ▼
-Azure App Service ("facile-apps-hosted", Production slot)   ── or ──  Docker container
-  │   Express 5 app (this repo), port from PORT env (default 3000)
+Kubernetes cluster
+  └── Pod: container built from this repo's Dockerfile, port from PORT env (default 3000)
+  │   Express 5 app (this repo)
   │
   ├── static: /public/** served directly by express.static
   ├── pug:    /views/** rendered by routes/templates.js
@@ -42,6 +43,8 @@ Azure App Service ("facile-apps-hosted", Production slot)   ── or ──  Do
       PingAccess terminates auth for the managed-SPA demos and proxies
       /spa/user, /weather, /pd-api/**, /facile-apis/** to PingDirectory,
       OpenWeather, and the Consent API. Those paths are NOT Express routes.
+      Kubernetes manifests (Deployment/Service/Ingress, secrets, the cimd.json
+      ConfigMap) live outside this repo.
 ```
 
 The `{releaseName}` convention: demo URLs embed a Ping devops release name
@@ -56,7 +59,7 @@ from it to target a specific PingFederate environment.
 | Framework  | Express **5**                                    | Async errors reject to the global handler |
 | HTTP client| `got@11` (CommonJS line)                          | Do not introduce axios/node-fetch; keep got |
 | Views      | Pug                                              | Server-rendered pages under `/views` |
-| Config     | `dotenv` + `joi` validation at boot              | App **refuses to start** if required vars missing |
+| Config     | `dotenv` + `joi` validation at boot              | App **refuses to start** if required vars missing; supplied by k8s secrets/env |
 | Security   | `helmet` headers, `cors` with configured origin  | `CORS_ORIGIN` defaults to `*` |
 | Logging    | `morgan('combined')` to stdout                   | No log aggregation config in repo |
 | Tests/Lint | **None**                                         | CI runs `npm run build/test --if-present`, which no-op |
@@ -86,7 +89,6 @@ public/                    Static assets, one folder per demo app (see §6)
                            profiling scripts, Opswat CASB helper
   cimd.json                NOT in the repo — mounted at runtime from a ConfigMap (§7)
 Dockerfile                 node:lts-alpine, OS-patched, npm stripped from runtime image
-.github/workflows/         Azure Web App CI/CD (zip deploy on push to main)
 .env.example               Template for the required environment variables
 ```
 
@@ -168,10 +170,11 @@ not bundled. `package.json` dependencies are backend-only.
 
 - **Environment variables** — see `.env.example`. Validated at boot by
   `config/index.js`; a missing var prevents startup with a Joi error listing all
-  problems. In Azure these are App Service application settings; locally a `.env` file.
+  problems. In the cluster they come from Kubernetes secrets/env in the Deployment
+  (manifests live outside this repo); locally a `.env` file.
 - **`public/cimd.json`** — Client-ID Metadata Document for OAuth CIMD clients. The
   route `GET /cimd.json` serves it from disk, but the file is **not in the repo**: it is
-  expected to be mounted into `public/` at runtime (ConfigMap / App Service mount) so
+  expected to be mounted into `public/` at runtime (ConfigMap volume in the pod) so
   environment-specific client metadata can change without a rebuild. If it is absent,
   that one route 404s via `sendFile` — everything else is unaffected.
 - **Hard-coded identifiers to know about**: the PingOne `riskPolicySet.id` in
@@ -200,16 +203,20 @@ not bundled. `package.json` dependencies are backend-only.
 
 ## 9. Deployment
 
-**GitHub Actions** (`.github/workflows/main_facile-apps-hosted.yml`):
-push to `main` → Node 20 setup → `npm install` (no build/test) → zip →
-OIDC login to Azure → `azure/webapps-deploy` to the `facile-apps-hosted` app,
-`Production` slot. Azure secrets/credentials live in the repo's GitHub Actions secrets.
-**Every merge to `main` deploys straight to Production** — treat `main` accordingly.
+The app runs as a **container in a Kubernetes cluster**. The pipeline and cluster
+manifests (Deployment, Service, Ingress, secrets, the `cimd.json` ConfigMap) are
+**managed outside this repo** — push to `main` does *not* auto-deploy anything from
+here; a rollout picks up whatever image the cluster references.
 
-**Docker**: `Dockerfile` builds `node:lts-alpine`, `apk upgrade`s OS packages (Docker
+**Docker image** (`Dockerfile`): `node:lts-alpine`, `apk upgrade`s OS packages (Docker
 Scout hardening), `npm ci --omit=dev`, deletes npm from the runtime image, copies
 source, runs `node server.js`. Rebuild the image to update dependencies; never
 `npm install` into a running container.
+
+What a deploy therefore requires: build the image, push it to the registry the cluster
+pulls from, and update the image reference in the cluster (or bump the tag the
+Deployment pins). The former Azure App Service pipeline
+(`main_facile-apps-hosted.yml`) was removed when the workload moved to k8s.
 
 ## 10. Running locally
 

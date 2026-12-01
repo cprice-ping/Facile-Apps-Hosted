@@ -55,5 +55,7 @@ curl -s -X POST http://localhost:3000/getRiskDecision -d '{}'   # expect 500 JSO
   with the Joi error (that's the intended behavior).
 - For template changes, render check: `curl -s http://localhost:3000/<route>` should
   return the demo page you touched.
-- All verification is local/manual; the CI pipeline has no automated checks. **Every
-  merge to `main` deploys straight to Azure Production** — do not merge unverified work.
+- All verification is local/manual; the repo has no automated CI checks. Deployment is
+  a deliberate act: build and push the container image, then roll it out to the
+  Kubernetes cluster (manifests live outside this repo). Nothing auto-deploys from a
+  push to `main`.

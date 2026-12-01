@@ -10,6 +10,24 @@ reference apps used with **Ping Identity** products (PingFederate, PingOne, Ping
 PingAuthorize, PingOne Risk, DaVinci/Singular Key). It was originally a Glitch project,
 ran briefly on Azure App Service, and now runs as a **Docker container in Kubernetes**.
 
+**Not to be confused with the sibling repo `Facile-Apps`** (`~/Documents/GitHub/Facile-Apps`,
+github.com/cprice-ping/Facile-Apps). There are two "Facile-Apps":
+
+| | **Facile-Apps-Hosted** (this repo) | **Facile-Apps** (sibling) |
+|---|---|---|
+| Scope | **Shared** — one instance for the whole platform | **Per-release** — one instance per demo environment |
+| App | Express 5, CommonJS, `/usr/src/app` | Fastify, ESM, `/app`, tini entrypoint |
+| Features | This repo's demos + `/cimd.json` route | `/cimd-demo`, `/callback`, `/token-exchange`, `/logs` (CIMD/agentic use case) |
+| Deployed by | Plain kubectl manifests (`deploy/` in this repo) | `ping-facile` Helm chart (repo `helm-charts`, `charts/facile`), one Helm release per namespace |
+| Where | namespace `facile-main`, host `apps.facile.pingidentity.cloud` | every `facile-<word>-<word>` namespace, host `<release>.ping-devops.com` |
+| Image | also pushed to Docker Hub `pricecs/facile-apps` | **same Docker Hub repo** — chart pins `:latest` + `imagePullPolicy: Always` |
+
+The two apps even share the Docker Hub repository `pricecs/facile-apps`, with this
+repo's builds on `0.0.x`-style tags and the per-release app on `0.0.2+`/`latest`.
+**Never push `:latest` from this repo** — that tag is what every release namespace
+runs, and a push here would replace the per-release app everywhere on their next
+rollout. The `/cimd-demo` page lives in the sibling repo, not here.
+
 Two kinds of content live side by side:
 
 1. **A backend API** (thin Express routes + service modules) that brokers server-side
@@ -86,7 +104,7 @@ views/
 public/                    Static assets, one folder per demo app (see §6)
   shared/scripts/          Vendored SDKs: pf.authn-widget, fingerprint2, PingOne Risk
                            profiling scripts, Opswat CASB helper
-  cimd.json                NOT in the repo — mounted at runtime from a ConfigMap (§7)
+  cimd.json                NOT in the repo — optional ConfigMap mount (§7); not mounted in facile-main today
 Dockerfile                 node:lts-alpine, OS-patched, npm stripped from runtime image
 deploy/                    Kubernetes manifests (kustomize base) — see §9
 .env.example               Template for the required environment variables
@@ -116,7 +134,7 @@ Optional: `PORT` (3000), `CORS_ORIGIN` (`*`).
 
 | Route (method, path)                        | Handler calls                    | Backing service |
 |---------------------------------------------|----------------------------------|-----------------|
-| GET `/cimd.json`                            | sends `public/cimd.json`         | ConfigMap file (§7) |
+| GET `/cimd.json`                            | sends `public/cimd.json`         | Optional ConfigMap mount (§7) — 404s in facile-main today |
 | GET `/consent-mgmt`, `/utile`, `/spa`       | renders Pug                      | — |
 | GET `/:releaseName/widget`                  | renders widget index             | PingFederate at `{release}.ping-devops.com` (browser-side) |
 | GET `/:releaseName/redirectless`            | renders redirectless variant     | same |
@@ -174,11 +192,16 @@ not bundled. `package.json` dependencies are backend-only.
   `secret/facile-apps-secrets` (template: `deploy/secrets.example.yaml`); locally a
   `.env` file.
 - **`public/cimd.json`** — Client-ID Metadata Document for OAuth CIMD clients. The
-  route `GET /cimd.json` serves it from disk, but the file is **not in the repo** and is
-  not currently mounted in the live pod (the route 404s in production today). To enable
-  it, mount a ConfigMap or Secret as a volume at `/usr/src/app/public/cimd.json` in
-  `deploy/deployment.yaml`. If absent, only that one route 404s — everything else is
-  unaffected.
+  route `GET /cimd.json` serves it from disk; the file is **not in the repo** and is
+  **not mounted in `facile-main`** — the 404 at `apps.facile.pingidentity.cloud/cimd.json`
+  is the expected state. The CIMD/agentic demo (the `/cimd-demo` page, the
+  client_id-is-a-URL OAuth flow) lives in the **sibling per-release repo
+  `Facile-Apps`**: its `ping-facile` Helm chart creates a `<release>-cimd` ConfigMap
+  when `useCases.agentic.enabled`, mounts it at `/app/public/cimd.json`, and routes
+  `/cimd.json`, `/cimd-demo`, `/callback`, `/token-exchange` to the release's app —
+  see e.g. `https://facile-permeating-seaboard.ping-devops.com/cimd-demo`. If you ever
+  need CIMD in `facile-main`, mount a ConfigMap volume at
+  `/usr/src/app/public/cimd.json` in `deploy/deployment.yaml` and roll the pod.
 - **Hard-coded identifiers to know about**: the PingOne `riskPolicySet.id` in
   `services/pingOne.js:29`, and PingOne Risk `envId` values inside
   `public/signalsSDK/profile.js` and `public/shared/scripts/pingone-risk-profiling-signals-sdk.js`.
@@ -207,7 +230,8 @@ not bundled. `package.json` dependencies are backend-only.
 
 The app runs as a **container in a Kubernetes cluster** (namespace `facile-main`),
 exposed at `https://apps.facile.pingidentity.cloud`. Manifests are in `deploy/` as a
-kustomize base:
+kustomize base — this repo is deployed **independently** of the per-release stack
+(§1): no Helm, no release namespaces involved.
 
 | File                  | Purpose |
 |-----------------------|---------|
@@ -222,6 +246,13 @@ kustomize base:
 (currently Docker Hub `pricecs/facile-apps`), bump the tag in
 `deploy/deployment.yaml`, then `kubectl apply -k deploy/`. Nothing auto-deploys from a
 push to `main`. Validate first with `kubectl apply --dry-run=client -k deploy/`.
+
+**Image-tag hazard**: the Docker Hub repo `pricecs/facile-apps` is **shared with the
+sibling per-release repo** (§1). Its `0.0.2`/`0.0.3`/`latest` tags are the sibling
+Fastify app (workdir `/app`, tini) — deploying one of those here runs the wrong
+application, and the `ping-facile` chart pins `:latest` with `imagePullPolicy: Always`
+in every release namespace. Tag this repo's builds on distinct `0.0.x`-style tags
+(`0.0.1` is this repo) and **never push `:latest` from this repo**.
 
 **Config migration warning**: the cluster's shared `facile-config` ConfigMap (also
 consumed by `facile-decoder` and `facile-deployer`) carries **camelCase** keys for the

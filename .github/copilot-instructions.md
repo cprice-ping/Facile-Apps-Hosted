@@ -10,6 +10,21 @@ hosting small Ping Identity integration demos. It has **no build step, no TypeSc
 no bundler, and no test suite**. Most of the repo is static frontend demo assets under
 `public/` and Pug templates under `views/`. The backend is deliberately thin.
 
+**There are two "Facile-Apps" repos — don't mix them up:**
+
+- **This repo** is the **shared** instance: one deployment in namespace `facile-main`
+  at `apps.facile.pingidentity.cloud`, plain kubectl manifests in `deploy/`, Express 5
+  / CommonJS, workdir `/usr/src/app`.
+- **`Facile-Apps`** (github.com/cprice-ping/Facile-Apps) is the **per-release**
+  instance: Fastify / ESM, workdir `/app`, tini entrypoint, deployed by the
+  `ping-facile` Helm chart (repo `helm-charts`) into every `facile-<word>-<word>`
+  namespace. It owns `/cimd-demo`, `/callback`, `/token-exchange`, `/logs` — if a
+  change involves those routes or CIMD, it probably belongs there, not here.
+- **Both publish to Docker Hub `pricecs/facile-apps`.** The chart runs `:latest` with
+  `imagePullPolicy: Always` in every release namespace. **Never push `:latest` from
+  this repo**, and never reference `0.0.2`/`0.0.3`/`latest` in `deploy/deployment.yaml`
+  — those are the sibling app's images.
+
 Read `ARCHITECTURE.md` before making non-trivial changes.
 
 ## Ground rules

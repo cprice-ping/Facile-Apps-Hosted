@@ -8,8 +8,13 @@
 # camelCase keys for the old image and other workloads, and none of the
 # required UPPER_SNAKE vars. Deploying this image with it = CrashLoopBackOff.
 #
-# Image: build with ../Dockerfile, push, then bump .spec.template.spec
-# .containers[0].image. The cluster currently pins pricecs/facile-apps:<tag>.
+# Image: Docker Hub repo pricecs/facile-apps is SHARED with the sibling
+# per-release repo (Facile-Apps — Fastify app, /app workdir, tini entrypoint).
+# Tags 0.0.2, 0.0.3 and latest are THAT app; deploying them here would run the
+# wrong application. This deployment must run an image built from THIS repo
+# (/usr/src/app, plain `node server.js`). NEVER push :latest from this repo —
+# the ping-facile chart pins :latest with imagePullPolicy: Always in every
+# facile-<word>-<word> release namespace.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -34,8 +39,10 @@ spec:
     spec:
       containers:
         - name: facile-apps
-          # Keep in sync with the tag pushed to the registry.
-          image: pricecs/facile-apps:0.0.3
+          # This repo's image only: /usr/src/app workdir, `node server.js` CMD.
+          # Do NOT use 0.0.2/0.0.3/latest — those belong to the sibling
+          # per-release app (see note above). Tag this repo's builds distinctly.
+          image: pricecs/facile-apps:0.0.1
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 3000
